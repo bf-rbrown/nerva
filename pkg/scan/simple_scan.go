@@ -249,7 +249,7 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 			continue
 		}
 
-		conn, err := c.DialTCP(target)
+		conn, err := redial(c.DialTCP, target)
 		if err != nil {
 			return nil, fmt.Errorf("unable to connect, err = %w", err)
 		}
@@ -293,7 +293,7 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				return []*plugins.Service{result}, nil
 			}
 
-			tlsConn, err = c.DialTLS(target)
+			tlsConn, err = redial(c.DialTLS, target)
 			if err != nil {
 				return nil, fmt.Errorf("error connecting via TLS, err = %w", err)
 			}
@@ -336,7 +336,7 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				conn = firstTLSConn
 				firstTLSConn = nil
 			} else {
-				conn, err = c.DialTLS(target)
+				conn, err = redial(c.DialTLS, target)
 				if err != nil {
 					return nil, fmt.Errorf("error connecting via TLS, err = %w", err)
 				}
@@ -378,7 +378,7 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				conn = firstConn
 				firstConn = nil
 			} else {
-				conn, err = c.DialTCP(target)
+				conn, err = redial(c.DialTCP, target)
 				if err != nil {
 					return nil, fmt.Errorf("unable to connect, err = %w", err)
 				}
@@ -555,6 +555,25 @@ func resolveLocalFallback(host string, port uint16, network string, d *net.Diale
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+// The slow lane opens a fresh connection per plugin, and hosts that rate-limit
+// connections refuse some of them. Giving up on the first refusal skips every
+// remaining plugin, so redial retries a failed dial with a growing pause first.
+// Hosts that ban the scanner for longer than the pauses still fail.
+const dialRetries = 2
+
+var dialRetryPause = 500 * time.Millisecond
+
+func redial(dial func(plugins.Target) (net.Conn, error), target plugins.Target) (net.Conn, error) {
+	conn, err := dial(target)
+	pause := dialRetryPause
+	for i := 0; err != nil && i < dialRetries; i++ {
+		time.Sleep(pause)
+		pause *= 2
+		conn, err = dial(target)
+	}
+	return conn, err
 }
 
 func (c *Config) DialTCP(target plugins.Target) (net.Conn, error) {
